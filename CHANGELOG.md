@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `CooldownBook` drives differentiated profile fallback from A4AA's
+  structured refusal taxonomy: a classified `AdapterError`
+  (`failure_class` / `retry_after_ms`) recorded against a candidate parks
+  its profile so `book.resolve_chain` walks the binding's fallback
+  instead. `rate_limited` and `model_overloaded` park for the provider's
+  printed delay (clamped `[1s, 24h]`) or a 60s transient window;
+  `quota_exhausted` for the provider delay, the profile's `retry` wakeup,
+  or five minutes; `auth_expired` parks until `book.clear()` since
+  credentials heal by refresh, not waiting. Unclassified failures park
+  nothing, and the stable `agent_quota_exhausted`/`agent_auth_required`
+  codes still classify when the structured class is absent. `a4aa` is
+  resolved from the sibling checkout through `[patch.crates-io]` while
+  its 0.5.2 release — the first carrying the taxonomy — is unpublished.
 - Reservation state is now scoped to the logical turn instead of an
   agent-wide flag: each `VirtualSession` owns a reservation slot the turn
   driver swaps per turn, so concurrent sessions can no longer overwrite

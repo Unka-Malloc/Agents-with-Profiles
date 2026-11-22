@@ -15668,3 +15668,89 @@ async fn rpc_unsent_alternate_pick_parks_for_a_later_deliverable_entry() {
     );
     session.close().await.unwrap();
 }
+
+// --------------------------- profile fallback ---------------------------
+
+/// A binding's fallback chain driven through the refusal cooldown book:
+/// the primary's classified provider refusal parks the profile, the chain
+/// re-resolves without it, and the fallback profile serves the turn.
+#[cfg(unix)]
+#[tokio::test]
+async fn refused_profile_cools_and_the_fallback_answers() {
+    use awp::{Binding, BindingFull, CooldownBook, FailureClass, Fallback};
+
+    let mut document = RegistryDocument::default();
+    let mut refuser = quota_fixture_spec("only", "only");
+    refuser.id = "refuser".to_owned();
+    let mut server = fixture_spec();
+    server.id = "server".to_owned();
+    document.agents.insert("refuser".to_owned(), refuser.into());
+    document.agents.insert("server".to_owned(), server.into());
+    document.profiles.insert(
+        "p".to_owned(),
+        ProfilePatch {
+            agent: Some("refuser".to_owned()),
+            model: Some("only".to_owned()),
+            ..Default::default()
+        },
+    );
+    document.profiles.insert(
+        "q".to_owned(),
+        ProfilePatch {
+            agent: Some("server".to_owned()),
+            ..Default::default()
+        },
+    );
+    document.bindings.insert(
+        "role".to_owned(),
+        Binding::Full(BindingFull {
+            profile: "p".to_owned(),
+            strict: false,
+            prompt: None,
+            availability: None,
+            fallbacks: vec![Fallback::Id("q".to_owned())],
+        }),
+    );
+    let registry = Registry::from_document(document).unwrap();
+
+    let mut book = CooldownBook::new();
+    let chain = book.resolve_chain(&registry, "role").unwrap();
+    let ids: Vec<&str> = chain.iter().map(|a| a.profile().id.as_str()).collect();
+    assert_eq!(ids, vec!["p", "q"]);
+
+    // The primary's turn refusal arrives classified: `rate_limited`
+    // under the structured taxonomy the lane attached.
+    let primary = &chain[0];
+    let (tx, _rx) = events();
+    let session = primary
+        .open_session(SessionRequest::default(), tx)
+        .await
+        .unwrap();
+    let error = session.prompt("work".to_owned()).await.unwrap_err();
+    assert_eq!(error.code, "agent_quota_exhausted");
+    assert_eq!(error.failure_class, Some(FailureClass::RateLimited));
+    session.close().await.unwrap();
+
+    // Recording the refusal parks the primary: the chain re-resolves to
+    // the fallback, which serves the same turn.
+    book.record(primary.profile(), &error, &jiff::Timestamp::now());
+    let chain = book.resolve_chain(&registry, "role").unwrap();
+    let ids: Vec<&str> = chain.iter().map(|a| a.profile().id.as_str()).collect();
+    assert_eq!(ids, vec!["q"]);
+
+    let (tx, mut rx) = events();
+    let session = chain[0]
+        .open_session(SessionRequest::default(), tx)
+        .await
+        .unwrap();
+    session.prompt("work".to_owned()).await.unwrap();
+    session.close().await.unwrap();
+
+    let mut echoed = String::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::MessageChunk { text } = event {
+            echoed.push_str(&text);
+        }
+    }
+    assert!(echoed.contains("echo: work"), "{echoed:?}");
+}

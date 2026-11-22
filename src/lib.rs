@@ -47,6 +47,7 @@
 //!   all; a failed `apply` leaves the previous registry intact.
 
 pub mod agent;
+pub mod cooldown;
 pub mod detect;
 pub mod dialects;
 #[cfg(feature = "presets")]
@@ -55,6 +56,7 @@ pub mod profile;
 pub mod registry;
 
 pub use agent::{compose_prompt, VirtualAgent, VirtualSession};
+pub use cooldown::{Cooldown, CooldownBook};
 pub use detect::{scan as detect_agents, Detection};
 pub use jiff;
 #[cfg(feature = "presets")]
@@ -76,8 +78,8 @@ pub use registry::{
 pub use a4aa::{
     adapt, AdaptationPlan, AdapterError, AgentEvent, AgentSpec, Artifact, ArtifactScope,
     BeforeTurn, Capabilities, CliLaneSpec, CommandDecl, CommandSpec, CommandSurface, Dialect,
-    EnvPolicy, EnvSource, EnvValue, ExtensionKind, HookDecl, HookEvent, HookIntent, HookSurface,
-    LaneKind, LaneSpec, McpSurface, MechanismSet, NoSecrets, Observer, PermissionDecl,
+    EnvPolicy, EnvSource, EnvValue, ExtensionKind, FailureClass, HookDecl, HookEvent, HookIntent,
+    HookSurface, LaneKind, LaneSpec, McpSurface, MechanismSet, NoSecrets, Observer, PermissionDecl,
     PermissionHandler, PermissionSurface, PluginDecl, PluginSurface, PromptChannel, Result,
     RpcCallSpec, RpcLaneSpec, RpcMcpConfig, RuleDecl, SecretResolver, SessionRequest,
     SharedObserver, SkillDecl, StreamMode, SubagentDecl, SubagentSurface, Support, SupportEntry,

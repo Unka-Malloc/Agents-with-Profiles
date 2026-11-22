@@ -64,7 +64,7 @@ pi = ["dep:a4aa-pi"]
 presets = ["codex", "cursor", "dsh", "hermes", "opencode", "pi"]
 
 [dependencies]
-a4aa = "0.5.1"
+a4aa = "0.5.2"
 a4aa-antigravity = { version = "0.5", optional = true }
 a4aa-claude = { version = "0.5", optional = true }
 a4aa-codex = { version = "0.5", optional = true }
@@ -97,6 +97,14 @@ tokio = { version = "1", features = [
 ] }
 toml = "1.2.2"
 yaml-rust2 = "0.13.1"
+
+# a4aa 0.5.2 (structured refusal taxonomy: `failure_class`,
+# `retry_after_ms`) is not yet on crates.io; resolve it from the sibling
+# checkout while the release is pending. One patch for the whole graph so
+# the adapter crates share this single a4aa — a registry copy alongside it
+# would be a second, incompatible type.
+[patch.crates-io]
+a4aa = { path = "../Adapter-For-All-Agents" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

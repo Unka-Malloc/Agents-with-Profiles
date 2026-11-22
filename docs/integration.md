@@ -45,6 +45,31 @@ session.close().await?;
 - `agent.spec()` — the effective spec after materialization; the same value
   `awp resolve` emits.
 
+## Profile fallback: `CooldownBook`
+
+A binding's `resolve_chain` ordering is static — availability bounds and
+retirement only. Runtime refusals feed a `CooldownBook`: each candidate's
+classified `AdapterError` (`failureClass` / `retryAfterMs` from a4aa)
+parks its profile so the next `resolve_chain` walks past it.
+
+```rust
+let mut book = awp::CooldownBook::new();
+for agent in book.resolve_chain(&registry, "reviewer")? {
+    match agent.open_session(request.clone(), events.clone()).await {
+        Ok(session) => { /* drive the turn */ }
+        Err(error) => { book.record(agent.profile(), &error, &jiff::Timestamp::now()); }
+    }
+}
+```
+
+Differentiated deadlines: `rate_limited`/`model_overloaded` park for the
+provider's `retryAfterMs` (clamped to `[1s, 24h]`) or a 60s transient
+window; `quota_exhausted` for `retryAfterMs`, the profile's `retry`
+policy wakeup, or five minutes; `auth_expired` parks until `book.clear()`
+— credentials heal by refresh, never by waiting. Unclassified failures
+park nothing; stable refusal codes (`agent_quota_exhausted`,
+`agent_auth_required`) still classify when the structured class is absent.
+
 ## Other languages: `awp resolve` + `a4aa serve`
 
 ```sh

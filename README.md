@@ -1,26 +1,10 @@
 # agents-with-profiles — `awp`
 
-Agents with Profiles: the layer that turns one *base agent* into many
-*virtual agents*. A base agent ([`a4aa`](https://crates.io/crates/a4aa)
-`AgentSpec`) says **how to reach the agent** — which lane it speaks and the
-command to spawn. A `Profile` says **how the agent should behave** — model,
-reasoning effort, persona instructions, working directory, environment, MCP
-servers and dispatch preferences. One base agent plus one profile
-materializes a [`VirtualAgent`]: a reviewer and an implementer can share a
-single underlying agent and still behave as two distinct members of a
-workflow.
+Composes a base agent ([`a4aa`](https://crates.io/crates/a4aa) `AgentSpec`) with declarative behavior profiles—model, reasoning effort, persona instructions, working directory, environment, MCP servers, and dispatch settings—to materialize distinct `VirtualAgent`s from one underlying agent CLI or server.
 
-Rust hosts embed the library (`use awp::…`). Hosts in any language run the
-`awp` binary: `awp resolve` emits the effective spec and turn plan as JSON,
-which can drive `a4aa serve`. Registry merge rules are resolved once; a
-foreign-language host still routes session and turn selectors as described
-in the integration guide. `awp run` applies that runtime behavior itself.
+Rust hosts embed the `awp` library directly; hosts in any other language invoke `awp resolve` to emit the merged spec and turn plan as JSON for `a4aa serve`, or execute profiled turns directly with `awp run`.
 
-Design premise: **the native agent is maximal** — profiles compose and
-shape what base agents natively offer, bottom-up; a profile cannot confer
-a capability the agent lacks. The opposite direction (a standard runtime
-language projected onto hosts, top-down) is AgentOps-Runtime's. See
-[docs/design-direction.md](docs/design-direction.md).
+Design premise: **the native agent is maximal**—profiles compose and tune what base agents natively expose through `a4aa`. For top-down workflow gates, pair with AgentOps-Runtime (`aor`). See [docs/design-direction.md](docs/design-direction.md).
 
 ## What it provides
 

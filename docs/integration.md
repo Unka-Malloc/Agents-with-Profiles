@@ -70,12 +70,16 @@ awp resolve --config awp.json [--overlay layer.json]... --profile reviewer
 
 Host-side flow against `a4aa serve` (`a4aa.v1`, see the a4aa sidecar doc):
 
-1. `session/open` with `{spec, cwd: session.cwd?, env: {}, options}`.
-   Route `turn.mode` and `turn.permission` to session options. Route model
-   and effort defaults to session options when the selected adapter supports
-   them at session establishment (including negotiated ACP configuration),
-   otherwise use its turn selectors. `resolve` returns profile data; it does
-   not perform this runtime routing for a foreign-language host.
+1. `session/open` with `{spec, cwd: session.cwd?, env?, options}`. The optional
+   `env` map adds explicit overrides to the environment selected by the
+   command's environment policy. Run the sidecar with the user's host
+   environment. The sidecar accepts `InheritAll` only with `--trust-host-env`,
+   which requires trusted callers. Resolve secret references at the custody
+   boundary before sending the spec across a remote boundary.
+   Map `turn.mode` and `turn.permission` to session options. Route model and
+   effort defaults to session options when supported at session establishment
+   (including negotiated ACP configuration). Otherwise, use the adapter's
+   supported turn selectors. `awp resolve` emits the data for the host to route.
 2. Every `session/prompt`: compose
    `text = turn.instructions ? turn.instructions + "\n\n" + text : text`
    **when instructions are due**, and pass model/effort values only through

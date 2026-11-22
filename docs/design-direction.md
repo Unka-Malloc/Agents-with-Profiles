@@ -25,14 +25,8 @@ and one base agent plus one profile materializes a `VirtualAgent`.
 Because the direction is bottom-up, the same constraint applies one
 level up:
 
-- A profile can **select and shape** capabilities (model choice,
-  effort, persona, tools) — it cannot **confer** a capability the base
-  agent's adapter does not offer. A binding that names an unsupported
-  selector resolves as unsupported rather than silently downgrading.
-- The registry is a declaration in the common language, not a semantic
-  source. Roles, overlays and bindings compose what base agents
-  natively expose; the semantics originate with the agent, expressed
-  through `a4aa` descriptors.
+- A profile selects and shapes capabilities the base agent exposes (model choice, effort, persona, tools); unsupported selectors resolve explicitly as unsupported rather than silently downgrading.
+- Registries declare configuration in the common language over native `a4aa` agent descriptors.
 
 ## Composition
 

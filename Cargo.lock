@@ -171,6 +171,8 @@ dependencies = [
 [[package]]
 name = "acop-usage-core"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae999cac1f9bde9678fb5d66c15a6281333af9ce090048258c66462d53a861fa"
 dependencies = [
  "serde",
  "serde_json",

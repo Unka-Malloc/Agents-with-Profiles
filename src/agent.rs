@@ -233,6 +233,24 @@ impl VirtualAgent {
         self
     }
 
+    /// Stamp a host-resolved executable path onto every materialized lane variant
+    /// (primary plus alternates) so mid-session lane fallback never reverts to a
+    /// bare `PATH` lookup while keeping attached secrets, strict seals, and hooks intact.
+    pub fn with_program(mut self, program: impl Into<String>) -> Self {
+        let program = program.into();
+        for spec in &mut self.specs {
+            spec.command.program = program.clone();
+        }
+        self
+    }
+
+    /// Retain only lane variants accepted by `keep`, returning `None` when no
+    /// lane variant survives admission.
+    pub fn retain_lanes(mut self, mut keep: impl FnMut(&AgentSpec) -> bool) -> Option<Self> {
+        self.specs.retain(|spec| keep(spec));
+        (!self.specs.is_empty()).then_some(self)
+    }
+
     /// The resolved profile this agent runs.
     pub fn profile(&self) -> &Profile {
         &self.profile

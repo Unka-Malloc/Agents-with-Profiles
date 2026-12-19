@@ -27,3 +27,4 @@ Thumbs.db
 .cursor/
 *.swp
 *.swo
+/.cargo/local.toml

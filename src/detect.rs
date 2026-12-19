@@ -288,6 +288,7 @@ mod tests {
                 oses: &["other-os"],
             },
         ],
+        sources: &[],
     };
 
     static BUNDLED: DetectSurface = DetectSurface {
@@ -306,6 +307,7 @@ mod tests {
         config: &[],
         detection: &[],
         apps: &[],
+        sources: &[],
     };
 
     static GHOST: DetectSurface = DetectSurface {
@@ -315,6 +317,7 @@ mod tests {
         config: &[],
         detection: &[],
         apps: &[],
+        sources: &[],
     };
 
     #[test]

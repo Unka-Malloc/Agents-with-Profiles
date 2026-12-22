@@ -236,3 +236,15 @@ are camelCase, fields keep their declared names — reproduced exactly so a
 profile document and an `AgentSpec` accept identical entries. Unresolved
 secrets fail the spawn closed; literals and host lookups never reach a
 secret store.
+
+The registry resolver tries only the ordered recipes in `secrets`:
+
+```json
+{"secrets":{"vault/ref":[{"env":"HOST_VAR"},{"json":{"path":"{home}/config.json","key":"auth.token"}}]}}
+```
+
+If an older document relied on a same-name host variable, add an explicit
+`{"env":"NAME"}` recipe under `secrets.NAME`. Neither an undeclared reference
+nor an exhausted list falls back to the host. File recipes expanding `{home}`
+require a nonblank `HOME` or `USERPROFILE`, in that order. Without one, the
+recipe fails before opening a file and the next declared recipe can run.

@@ -88,26 +88,31 @@ pub struct FileSecret {
 
 pub type TomlSecret = FileSecret;
 
+fn host_input(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
 impl SecretRecipe {
     /// Attempt to resolve this recipe to a non-empty string value.
     pub fn resolve(&self) -> Option<String> {
+        self.try_resolve_with(host_input).ok().flatten()
+    }
+
+    /// Resolve one recipe, distinguishing an unavailable file or home from a missing key.
+    pub fn try_resolve_with(
+        &self,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> std::io::Result<Option<String>> {
+        let read = |file: &FileSecret, extract: fn(&str, &str) -> Option<String>| {
+            let path = expand_home(&file.path, &lookup)?;
+            let text = std::fs::read_to_string(path.as_ref())?;
+            Ok(extract(&text, &file.key))
+        };
         match self {
-            SecretRecipe::Env { env } => std::env::var(env).ok().filter(|v| !v.trim().is_empty()),
-            SecretRecipe::Toml { toml } => {
-                let path = expand_home(&toml.path);
-                let text = std::fs::read_to_string(path).ok()?;
-                extract_toml_key(&text, &toml.key)
-            }
-            SecretRecipe::Yaml { yaml } => {
-                let path = expand_home(&yaml.path);
-                let text = std::fs::read_to_string(path).ok()?;
-                extract_yaml_key(&text, &yaml.key)
-            }
-            SecretRecipe::Json { json } => {
-                let path = expand_home(&json.path);
-                let text = std::fs::read_to_string(path).ok()?;
-                extract_json_key(&text, &json.key)
-            }
+            SecretRecipe::Env { env } => Ok(lookup(env).filter(|text| !text.trim().is_empty())),
+            SecretRecipe::Toml { toml } => read(toml, extract_toml_key),
+            SecretRecipe::Yaml { yaml } => read(yaml, extract_yaml_key),
+            SecretRecipe::Json { json } => read(json, extract_json_key),
         }
     }
 }
@@ -115,7 +120,16 @@ impl SecretRecipe {
 /// Resolve a list of secret recipes in declaration order: the first
 /// recipe yielding a non-empty value wins.
 pub fn resolve_secret(recipes: &[SecretRecipe]) -> Option<String> {
-    recipes.iter().find_map(|r| r.resolve())
+    resolve_secret_with(recipes, host_input)
+}
+
+fn resolve_secret_with(
+    recipes: &[SecretRecipe],
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    recipes
+        .iter()
+        .find_map(|recipe| recipe.try_resolve_with(&lookup).ok().flatten())
 }
 
 /// A secret resolver backed by a map of `SecretRecipe` lists.
@@ -128,27 +142,42 @@ impl RegistrySecretResolver {
     pub fn new(secrets: BTreeMap<String, Vec<SecretRecipe>>) -> Self {
         Self { secrets }
     }
+
+    /// A reference selects a recipe list, never a host variable by itself.
+    pub fn resolve_with(
+        &self,
+        reference: &str,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        resolve_secret_with(self.secrets.get(reference)?, lookup)
+    }
 }
 
 #[async_trait::async_trait]
 impl a4aa::SecretResolver for RegistrySecretResolver {
     async fn resolve(&self, reference: &str) -> Option<String> {
-        self.secrets
-            .get(reference)
-            .and_then(|recipes| resolve_secret(recipes))
-            .or_else(|| {
-                std::env::var(reference)
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-            })
+        self.resolve_with(reference, host_input)
     }
 }
 
-fn expand_home(raw: &str) -> String {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_default();
-    raw.replace("{home}", &home)
+fn expand_home<'a>(
+    raw: &'a str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> std::io::Result<std::borrow::Cow<'a, str>> {
+    if !raw.contains("{home}") {
+        return Ok(raw.into());
+    }
+    let home = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(lookup)
+        .find(|path| !path.trim().is_empty())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cannot resolve {home}: HOME and USERPROFILE are missing or empty",
+            )
+        })?;
+    Ok(raw.replace("{home}", &home).into())
 }
 
 /// Split a dotted path into segments, honoring quoted segments that may

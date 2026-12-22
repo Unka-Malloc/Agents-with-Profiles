@@ -11,7 +11,7 @@ use awp::{
     RegistryDocument, SessionRequest, TurnRequest,
 };
 #[cfg(unix)]
-use awp::{EnvPolicy, EnvValue, PromptChannel, RpcCallSpec, RpcLaneSpec};
+use awp::{PromptChannel, RpcCallSpec, RpcLaneSpec};
 #[cfg(unix)]
 use serde_json::json;
 #[cfg(unix)]
@@ -638,21 +638,10 @@ for line in sys.stdin:
 #[cfg(unix)]
 fn quota_fixture_spec(models: &str, quota: &str) -> AgentSpec {
     let mut spec = fixture_spec();
-    spec.command.env = awp::EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [
-            (
-                "AWP_FIXTURE_MODELS".to_owned(),
-                EnvValue::Literal(models.to_owned()),
-            ),
-            (
-                "AWP_FIXTURE_QUOTA".to_owned(),
-                EnvValue::Literal(quota.to_owned()),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    };
+    spec.command.args.extend(["--models".into(), models.into()]);
+    if !quota.is_empty() {
+        spec.command.args.extend(["--quota".into(), quota.into()]);
+    }
     spec
 }
 
@@ -1004,13 +993,7 @@ async fn uncertain_prompt_failure_does_not_advance_the_model_chain() {
     // the model chain has another entry. Advancing it would resubmit the
     // full prompt and duplicate the paid turn.
     let mut primary = quota_fixture_spec("prime,fallback", "prime");
-    let EnvPolicy::Sanitized { set, .. } = &mut primary.command.env else {
-        panic!("quota fixture uses a sanitized environment");
-    };
-    set.insert(
-        "AWP_FIXTURE_QUOTA_AFTER_OUTPUT".to_owned(),
-        EnvValue::Literal("1".to_owned()),
-    );
+    primary.command.args.push("--quota-after-output".into());
     let registry = registry_with_lanes(
         primary,
         cli_spec("alive", "echo", &["alt|{prompt}"], PromptChannel::ArgOnly),
@@ -1057,7 +1040,7 @@ async fn all_lanes_dead_propagates_the_last_error() {
     session.close().await.unwrap();
 }
 
-/// An agent that dies when the `AWP_KILL_METHOD` method arrives — the
+/// An agent that dies when the requested method arrives. The
 /// peer then reports a transport failure to whichever call was in flight,
 /// the same `rpc/call` surface before and after prompt dispatch.
 #[cfg(unix)]
@@ -1068,7 +1051,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-kill = os.environ.get("AWP_KILL_METHOD", "")
+kill = sys.argv[1]
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -1102,15 +1085,7 @@ fn rpc_kill_spec(id: &str, script: &Path, kill_method: &str) -> AgentSpec {
         method: "session/select".to_owned(),
         params: json!({"model": "selected"}),
     }];
-    spec.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_KILL_METHOD".to_owned(),
-            EnvValue::Literal(kill_method.to_owned()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    spec.command.args.push(kill_method.to_owned());
     spec
 }
 
@@ -1305,13 +1280,13 @@ impl awp::BeforeTurn for RefusingHook {
 /// the log when the turn never reached the lane.
 #[cfg(unix)]
 const RPC_LOG_METHODS: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -1336,15 +1311,7 @@ for line in sys.stdin:
 #[cfg(unix)]
 fn rpc_logging_spec(id: &str, script: &Path, log: &Path) -> AgentSpec {
     let mut spec = rpc_spec(id, script, json!({}), json!({"text": "{prompt}"}));
-    spec.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut spec, log);
     spec
 }
 
@@ -1793,7 +1760,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 request = json.loads(sys.stdin.readline())
 if request.get("method"):
     log.write(request["method"] + "\n")
@@ -1832,15 +1799,7 @@ async fn rpc_queued_prompt_peer_closed_confirms_before_replay() {
         method: "session/select".to_owned(),
         params: json!({"model": "selected"}),
     }];
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
     let registry = registry_with_lanes(
         primary,
         cli_spec("alive", "echo", &["alt|{prompt}"], PromptChannel::ArgOnly),
@@ -1953,13 +1912,13 @@ async fn rpc_quota_refusal_advances_the_model_chain() {
 /// the accepted entry rather than being rejected before dispatch.
 #[cfg(unix)]
 const RPC_QUOTA_SESSION_MODEL: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -2009,15 +1968,7 @@ async fn rpc_session_model_retry_reopens_the_session() {
         json!({"model": "{model}"}),
         json!({"text": "{prompt}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
     let registry = registry_with_lanes(
         primary,
         cli_spec("alive", "echo", &["alt|{prompt}"], PromptChannel::ArgOnly),
@@ -2061,13 +2012,13 @@ async fn rpc_session_model_retry_reopens_the_session() {
 /// have advanced to the next entry the same way.
 #[cfg(unix)]
 const RPC_QUOTA_SESSION_OPEN_MODEL: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -2120,15 +2071,7 @@ async fn rpc_session_model_retry_walks_the_chain_past_a_refused_open() {
         json!({"model": "{model}"}),
         json!({"text": "{prompt}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
     let registry = registry_with_lanes(
         primary,
         cli_spec("alive", "echo", &["alt|{prompt}"], PromptChannel::ArgOnly),
@@ -2294,15 +2237,7 @@ async fn rpc_session_bound_alternate_clears_the_stale_turn_model() {
         json!({"model": "{model}"}),
         json!({"text": "{prompt}"}),
     );
-    alternate.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut alternate, &log);
     let registry = registry_with_lanes(
         primary,
         alternate,
@@ -2414,22 +2349,7 @@ async fn acp_refused_chain_candidate_keeps_the_prior_default() {
     // refused candidate must not become the session default — a later
     // prompt submits the prior default, and the provider's own answer
     // (quota) comes back rather than another selector rejection.
-    let mut spec = fixture_spec();
-    spec.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [
-            (
-                "AWP_FIXTURE_MODELS".to_owned(),
-                EnvValue::Literal("prime".to_owned()),
-            ),
-            (
-                "AWP_FIXTURE_QUOTA".to_owned(),
-                EnvValue::Literal("prime".to_owned()),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    };
+    let spec = quota_fixture_spec("prime", "prime");
     let registry = registry_with(
         spec,
         ProfilePatch {
@@ -2476,15 +2396,7 @@ async fn rpc_refused_reopen_keeps_the_installed_session() {
         json!({"model": "{model}"}),
         json!({"text": "{prompt}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
     let registry = registry_with_lanes(
         primary,
         cli_spec("alive", "echo", &["alt|{prompt}"], PromptChannel::ArgOnly),
@@ -2761,8 +2673,8 @@ async fn rpc_events_between_turns_reach_the_caller() {
 
 /// An rpc peer whose pre-turn call shares the prompt method: the first
 /// `session/prompt` frame is the configuration call, not the prompt.
-/// `AWP_KILL_ON_TEXT=1` makes the peer die only when the frame carries
-/// the turn's own `text` — the real prompt call.
+/// `--kill-on-text` makes the peer die only when the frame carries
+/// the turn's own `text`, indicating a real prompt call.
 #[cfg(unix)]
 const RPC_SHARED_PROMPT_METHOD: &str = r#"
 import json, os, sys
@@ -2771,7 +2683,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-kill_on_text = os.environ.get("AWP_KILL_ON_TEXT", "") == "1"
+kill_on_text = "--kill-on-text" in sys.argv[1:]
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -2804,15 +2716,9 @@ fn rpc_shared_method_spec(id: &str, script: &Path, kill_on_text: bool) -> AgentS
         method: "session/prompt".to_owned(),
         params: json!({"select": true}),
     }];
-    spec.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_KILL_ON_TEXT".to_owned(),
-            EnvValue::Literal(if kill_on_text { "1" } else { "0" }.to_owned()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    if kill_on_text {
+        spec.command.args.push("--kill-on-text".into());
+    }
     spec
 }
 
@@ -2930,13 +2836,13 @@ async fn rpc_retry_disconnect_before_dispatch_keeps_the_prior_model() {
 /// serving every other model.
 #[cfg(unix)]
 const RPC_BOOM_THEN_QUOTA_SESSION_MODEL: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 prompts = 0
 for line in sys.stdin:
@@ -2990,15 +2896,7 @@ async fn rpc_failed_alternate_open_keeps_the_installed_lane_index() {
         json!({"model": "{model}"}),
         json!({"text": "{prompt}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
     let dead = dir.path().join("rpc_noopen.py");
     std::fs::write(&dead, RPC_DIES_ON_METHOD).unwrap();
     let registry = registry_with_lanes(
@@ -3047,13 +2945,13 @@ async fn rpc_failed_alternate_open_keeps_the_installed_lane_index() {
 /// for an alternate.
 #[cfg(unix)]
 const RPC_QUOTA_SESSION_MODEL_THEN_BOOM: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 prompts = 0
 for line in sys.stdin:
@@ -3094,13 +2992,13 @@ for line in sys.stdin:
 /// with, logging both calls.
 #[cfg(unix)]
 const RPC_SESSION_MODEL_LOG: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -3136,15 +3034,7 @@ fn rpc_session_bound_spec(id: &str, script: &Path, log: &Path) -> AgentSpec {
         json!({"model": "{model}"}),
         json!({"text": "{prompt}"}),
     );
-    spec.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut spec, log);
     spec
 }
 
@@ -3231,13 +3121,13 @@ for line in sys.stdin:
 /// serves prompts, logging every method it sees.
 #[cfg(unix)]
 const RPC_SLOW_OPEN: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -3504,13 +3394,13 @@ async fn rpc_failed_prompt_write_keeps_the_prior_model() {
 /// model inside the prompt call, where opening only stores a default.
 #[cfg(unix)]
 const RPC_REFUSES_MODEL_AT_PROMPT: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -3560,15 +3450,7 @@ async fn rpc_lane_switch_keeps_the_carried_model_pending() {
         json!({}),
         json!({"text": "{prompt}", "model": "{model}"}),
     );
-    alternate.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut alternate, &log);
     let registry = registry_with_lanes(
         primary,
         alternate,
@@ -3845,13 +3727,13 @@ async fn rpc_nested_envelope_post_dispatch_loss_never_replays() {
 /// candidate — and serves prompts without one.
 #[cfg(unix)]
 const RPC_SELECTORLESS_LOG: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -3900,15 +3782,7 @@ async fn rpc_lane_switch_to_selectorless_lane_keeps_the_prior_model() {
         json!({}),
         json!({"text": "{prompt}"}),
     );
-    alternate.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut alternate, &log);
     let registry = registry_with_lanes(
         primary,
         alternate,
@@ -4139,13 +4013,13 @@ async fn retired_lane_releases_the_event_stream_and_terminates() {
 /// each call carried, and serves prompts with the model they name.
 #[cfg(unix)]
 const RPC_QUOTA_OPEN_DUAL_MODEL: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -4201,15 +4075,7 @@ async fn rpc_dual_selector_switch_routes_the_candidate_to_the_turn() {
         json!({"model": "{model}"}),
         json!({"text": "{prompt}", "model": "{model}"}),
     );
-    alternate.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut alternate, &log);
     let registry = registry_with_lanes(
         primary,
         alternate,
@@ -4427,13 +4293,13 @@ async fn cancel_unsupported_lane_keeps_its_served_outcome() {
 /// event stream forever.
 #[cfg(unix)]
 const RPC_SLOW_OPEN_STALL_CLOSE: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -4463,13 +4329,13 @@ for line in sys.stdin:
 /// prove which setup call a request actually selected.
 #[cfg(unix)]
 const RPC_RESUME_BIND_LOG: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -4545,19 +4411,10 @@ fn rpc_add_resume(spec: &mut AgentSpec) {
     });
 }
 
-/// Attach the `AWP_CALL_LOG` environment to a spec so its pebble logs
-/// every method it receives.
+/// Logging RPC fixtures take the log path as their first argument.
 #[cfg(unix)]
 fn attach_call_log(spec: &mut AgentSpec, log: &Path) {
-    spec.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [(
-            "AWP_CALL_LOG".to_owned(),
-            EnvValue::Literal(log.display().to_string()),
-        )]
-        .into_iter()
-        .collect(),
-    };
+    spec.command.args.push(log.display().to_string());
 }
 
 #[cfg(unix)]
@@ -4980,13 +4837,13 @@ async fn cancel_after_replacement_opened_drops_the_replacement() {
 /// receives none — the lane's only model placeholder lives in its prompt.
 #[cfg(unix)]
 const RPC_QUOTA_REFUSES_OPEN: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -5211,13 +5068,13 @@ for line in sys.stdin:
 /// and serves every model but `tertiary`, which its prompt quota-refuses.
 #[cfg(unix)]
 const RPC_DUAL_REFUSES_TERTIARY_AT_PROMPT: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -5324,13 +5181,13 @@ async fn rpc_bound_install_clears_the_replaced_turn_default() {
 /// the driver must not spend the fallback its retry never dispatched.
 #[cfg(unix)]
 const RPC_SLOW_QUOTA_ON_PRIME: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -5548,13 +5405,13 @@ async fn rpc_fresh_session_never_retries_through_a_resume_only_selector() {
 /// dispatch.
 #[cfg(unix)]
 const RPC_SLOW_INIT_SESSION_MODEL: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -5749,13 +5606,13 @@ async fn cli_empty_error_outcome_never_publishes_the_candidate() {
 /// call that never carried the model, so no chain entry can change it.
 #[cfg(unix)]
 const RPC_INIT_QUOTA_SESSION_MODEL_LOG: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -5808,13 +5665,13 @@ fn rpc_init_bound_spec(id: &str, script: &Path, log: &Path) -> AgentSpec {
 /// next lane.
 #[cfg(unix)]
 const RPC_REMOTE_ERROR_AT_PROMPT: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -5842,13 +5699,13 @@ for line in sys.stdin:
 /// `session/prompt` always refuses with provider quota.
 #[cfg(unix)]
 const RPC_SLOW_SESSION_OPEN_MODEL: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -5881,13 +5738,13 @@ for line in sys.stdin:
 /// outcome with empty text and no usage.
 #[cfg(unix)]
 const RPC_BOOKKEEPING_THEN_ERROR: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -6207,13 +6064,13 @@ async fn rpc_bookkeeping_only_turn_never_publishes_or_blocks_the_walk() {
 /// handshake refuses quota.
 #[cfg(unix)]
 const RPC_ENVELOPE_SHARED_METHOD: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -6252,13 +6109,13 @@ for line in sys.stdin:
 /// refuse the parked call with provider quota.
 #[cfg(unix)]
 const RPC_CALLBACK_THEN_OPEN_QUOTA: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 parked_open = None
 for line in sys.stdin:
@@ -6303,14 +6160,14 @@ for line in sys.stdin:
 /// and refuses `session/prompt` the same way.
 #[cfg(unix)]
 const RPC_INIT_MODEL_THEN_QUOTA_OPEN: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
-log_path = os.environ["AWP_CALL_LOG"]
+log = open(sys.argv[1], "a")
+log_path = sys.argv[1]
 session_model = None
 for line in sys.stdin:
     try:
@@ -6357,13 +6214,13 @@ for line in sys.stdin:
 /// own usage record is all zero.
 #[cfg(unix)]
 const RPC_EMPTY_SIGNALS_THEN_ERROR: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -6743,13 +6600,13 @@ for line in sys.stdin:
 /// handshake is quota-refused while the open call would serve.
 #[cfg(unix)]
 const RPC_FIXED_MODEL_INIT_SHARED_METHOD: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -6790,13 +6647,13 @@ for line in sys.stdin:
 /// frame that echoes `negotiate` — arrives, refuses the parked call.
 #[cfg(unix)]
 const RPC_ENVELOPE_CALLBACK_REPLY: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 parked_open = None
 for line in sys.stdin:
@@ -6844,13 +6701,13 @@ for line in sys.stdin:
 /// reply payload — no notification ever carries it.
 #[cfg(unix)]
 const RPC_RESULT_ONLY_USAGE: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -6885,8 +6742,8 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
-log_path = os.environ["AWP_CALL_LOG"]
+log = open(sys.argv[1], "a")
+log_path = sys.argv[1]
 session_model = None
 for line in sys.stdin:
     try:
@@ -6941,7 +6798,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -6984,13 +6841,13 @@ for line in sys.stdin:
 /// land mid-open — then logs the model each prompt carried.
 #[cfg(unix)]
 const RPC_SLOW_OPEN_PROMPT_LOG: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -7779,13 +7636,13 @@ async fn cli_quota_refusal_advances_the_model_chain() {
 /// every model the chain could try.
 #[cfg(unix)]
 const RPC_PRE_TURN_MODEL_FREE_QUOTA: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -7875,13 +7732,13 @@ async fn rpc_model_free_pre_turn_refusal_walks_lanes() {
 /// error — the model it never received cannot change the answer.
 #[cfg(unix)]
 const RPC_INLINE_PROMPT_QUOTA: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -7975,8 +7832,8 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
-log_path = os.environ["AWP_CALL_LOG"]
+log = open(sys.argv[1], "a")
+log_path = sys.argv[1]
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -8022,13 +7879,13 @@ for line in sys.stdin:
 /// other model.
 #[cfg(unix)]
 const RPC_SLOW_OPEN_REFUSES_PRIME: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -8180,13 +8037,13 @@ async fn cancel_during_alternate_open_restores_the_unsent_turn_candidate() {
 /// it was handed.
 #[cfg(unix)]
 const RPC_SELECT_REFUSES_PRIME: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -8294,13 +8151,13 @@ async fn rpc_skipped_pre_turn_call_keeps_the_refusal_on_the_model() {
 /// `prime`, which is quota-refused at the prompt.
 #[cfg(unix)]
 const RPC_SLOW_SELECT_REFUSES_PRIME: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -8444,7 +8301,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -8480,13 +8337,13 @@ for line in sys.stdin:
 /// refuses before any dispatch.
 #[cfg(unix)]
 const RPC_OPEN_ONLY: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -8508,13 +8365,13 @@ for line in sys.stdin:
 /// holds the candidate.
 #[cfg(unix)]
 const RPC_PROMPT_ALWAYS_QUOTA: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -8784,13 +8641,13 @@ async fn cli_blank_lines_inside_a_bookkeeping_stream_still_fall_back() {
 /// other value; the prompt serves the model it was handed.
 #[cfg(unix)]
 const RPC_CHOICE_SELECT_REFUSES_PRIME: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -8897,13 +8754,13 @@ async fn rpc_same_key_skipped_call_keeps_the_refusal_on_the_model() {
 /// binds whatever model opened the session for the prompt.
 #[cfg(unix)]
 const RPC_OPEN_OPTIONS_REFUSES_PRIME: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -8994,13 +8851,13 @@ async fn rpc_nested_empty_open_object_keeps_the_refusal_on_the_model() {
 /// prompt with its own default model.
 #[cfg(unix)]
 const RPC_PROVIDER_ONLY_REFUSES_CARRIED: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9152,13 +9009,13 @@ async fn rpc_inline_overwritten_turn_slot_never_retries_the_exchange() {
 /// reaches the wire — and `prime` draws a quota refusal.
 #[cfg(unix)]
 const RPC_MARKER_OPEN_REFUSES_PRIME: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9247,13 +9104,13 @@ async fn rpc_embedded_absent_id_keeps_the_open_refusal_attributed() {
 /// key.
 #[cfg(unix)]
 const RPC_SESSIONLESS_SELECT_REFUSES_PRIME: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9359,13 +9216,13 @@ async fn rpc_sessionless_open_keeps_the_refusal_on_the_model() {
 /// when the referenced secret is unset.
 #[cfg(unix)]
 const RPC_SECRET_SELECT_REFUSES_PRIME: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9470,13 +9327,13 @@ async fn rpc_unresolved_secret_keeps_the_refusal_on_the_model() {
 /// scaffolded `v:` prompt with its own default model.
 #[cfg(unix)]
 const RPC_VENDOR_TAG_REFUSES_CARRIED: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9571,7 +9428,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "opened")
 for line in sys.stdin:
     try:
@@ -9603,13 +9460,13 @@ for line in sys.stdin:
 /// vendor field emits only scaffolding for an unqualified candidate.
 #[cfg(unix)]
 const RPC_VENDOR_TAG_ALWAYS_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9716,13 +9573,13 @@ async fn rpc_dead_lane_send_never_publishes_the_candidate() {
 /// default when the provider member is omitted.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_VENDOR: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9811,13 +9668,13 @@ async fn rpc_omitted_open_fallback_never_publishes() {
 /// `model` the prompt actually carries — the serving turn's own proof.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_SERVES_CARRIED: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9912,13 +9769,13 @@ async fn rpc_serving_turn_commits_the_omitted_open_fallback() {
 /// its fallback open never completes.
 #[cfg(unix)]
 const RPC_REFUSES_OPEN_MODEL_THEN_DIES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -9946,13 +9803,13 @@ for line in sys.stdin:
 /// accepts whatever the chain cursor hands it.
 #[cfg(unix)]
 const RPC_LOGGED_MODEL_SERVE: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -10052,7 +9909,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10084,13 +9941,13 @@ for line in sys.stdin:
 /// scaffold its prompt carried, and serves every call.
 #[cfg(unix)]
 const RPC_LOGGED_PROVIDER_VENDOR_SERVE: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10188,13 +10045,13 @@ async fn rpc_pending_candidate_stays_pending_across_an_omitting_alternate() {
 /// whose model member is dropped with its own default.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_CARRIED_PROMPT: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10295,13 +10152,13 @@ async fn rpc_refused_pending_candidate_retires_the_session_default() {
 /// refused entry, then its fallback open never completes.
 #[cfg(unix)]
 const RPC_REFUSES_EXPLICIT_OPEN_THEN_DIES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10400,13 +10257,13 @@ async fn rpc_alternate_lane_resumes_the_chain_past_the_refused_explicit() {
 /// a prompt whose model member is dropped with its own default.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_TWO_CARRIED: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10504,9 +10361,8 @@ async fn rpc_refused_stored_default_retires_after_a_later_refusal() {
 /// An rpc peer that accepts a model-free `session/open` — the stored
 /// default its request carries — logs each open's model-or-provider,
 /// refuses every prompt, then closes its stdin so the lane dies for
-/// writes. Open calls are counted in a state file: `AWP_OPEN_DIE` names
-/// the count on which the fresh process exits, `AWP_OPEN_PARK` the one
-/// it parks for a minute.
+/// writes. The state file counts opens. Optional fault arguments pick
+/// the open on which to exit or park.
 #[cfg(unix)]
 const RPC_STORED_REFUSES_PROMPT_THEN_DIES: &str = r#"
 import json, os, sys, time
@@ -10515,10 +10371,10 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
-state = os.environ["AWP_OPEN_STATE"]
-die_on = int(os.environ.get("AWP_OPEN_DIE", "0") or "0")
-park_on = int(os.environ.get("AWP_OPEN_PARK", "0") or "0")
+log = open(sys.argv[1], "a")
+state = sys.argv[2]
+die_on = int(sys.argv[4]) if sys.argv[3:4] == ["--die-on"] else 0
+park_on = int(sys.argv[4]) if sys.argv[3:4] == ["--park-on"] else 0
 count = 0
 if os.path.exists(state):
     try:
@@ -10583,22 +10439,9 @@ async fn rpc_failed_retire_never_resends_the_poisoned_default() {
         json!({"note": "stored"}),
         json!({"text": "{prompt}", "model": "{model}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [
-            (
-                "AWP_CALL_LOG".to_owned(),
-                EnvValue::Literal(log.display().to_string()),
-            ),
-            (
-                "AWP_OPEN_STATE".to_owned(),
-                EnvValue::Literal(state.display().to_string()),
-            ),
-            ("AWP_OPEN_DIE".to_owned(), EnvValue::Literal("2".to_owned())),
-        ]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
+    primary.command.args.push(state.display().to_string());
+    primary.command.args.extend(["--die-on".into(), "2".into()]);
     let refusing = dir.path().join("rpc_refuse.py");
     std::fs::write(&refusing, RPC_ALT_OPEN_REFUSES_FALLBACK).unwrap();
     let mut alternate = rpc_spec(
@@ -10659,13 +10502,13 @@ async fn rpc_failed_retire_never_resends_the_poisoned_default() {
 /// prompts with the model they name.
 #[cfg(unix)]
 const RPC_SLOW_PREPARE_SERVE: &str = r#"
-import json, os, sys, time
+import json, sys, time
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10809,7 +10652,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10847,13 +10690,13 @@ for line in sys.stdin:
 /// prompt carried under a `third/` tag, and serves every call.
 #[cfg(unix)]
 const RPC_LOGGED_MODEL_SERVE_THIRD: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -10981,13 +10824,13 @@ async fn rpc_refused_pending_never_reenters_a_later_lane() {
 /// everything else.
 #[cfg(unix)]
 const RPC_ALT_OPEN_REFUSES_FALLBACK: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -11102,7 +10945,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -11361,21 +11204,8 @@ async fn rpc_closed_session_skips_the_poisoned_repair() {
         json!({"note": "stored"}),
         json!({"text": "{prompt}", "model": "{model}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [
-            (
-                "AWP_CALL_LOG".to_owned(),
-                EnvValue::Literal(log.display().to_string()),
-            ),
-            (
-                "AWP_OPEN_STATE".to_owned(),
-                EnvValue::Literal(state.display().to_string()),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
+    primary.command.args.push(state.display().to_string());
     let refusing = dir.path().join("rpc_refuse.py");
     std::fs::write(&refusing, RPC_ALT_OPEN_REFUSES_FALLBACK).unwrap();
     let mut alternate = rpc_spec(
@@ -11453,13 +11283,13 @@ impl awp::SecretResolver for FlipSecrets {
 /// by its `hdr` member — and serves real prompts, which carry `payload`.
 #[cfg(unix)]
 const RPC_SHARED_METHOD_SECRET_HDR: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -11562,13 +11392,13 @@ async fn rpc_mixed_secret_resolution_keeps_the_frame_on_its_call() {
 /// carrying `payload` are prompts; `prime` payloads are quota-refused.
 #[cfg(unix)]
 const RPC_SHARED_METHOD_PRE_TURN_ERRORS: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 refused = False
 for line in sys.stdin:
     try:
@@ -11919,25 +11749,12 @@ async fn rpc_close_during_the_poisoned_repair_reports_session_closed() {
         json!({"note": "stored"}),
         json!({"text": "{prompt}", "model": "{model}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [
-            (
-                "AWP_CALL_LOG".to_owned(),
-                EnvValue::Literal(log.display().to_string()),
-            ),
-            (
-                "AWP_OPEN_STATE".to_owned(),
-                EnvValue::Literal(state.display().to_string()),
-            ),
-            (
-                "AWP_OPEN_PARK".to_owned(),
-                EnvValue::Literal("2".to_owned()),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
+    primary.command.args.push(state.display().to_string());
+    primary
+        .command
+        .args
+        .extend(["--park-on".into(), "2".into()]);
     let refusing = dir.path().join("rpc_refuse.py");
     std::fs::write(&refusing, RPC_ALT_OPEN_REFUSES_FALLBACK).unwrap();
     let mut alternate = rpc_spec(
@@ -12026,8 +11843,8 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
-state = os.environ["AWP_OPEN_STATE"]
+log = open(sys.argv[1], "a")
+state = sys.argv[2]
 count = 0
 if os.path.exists(state):
     try:
@@ -12094,21 +11911,8 @@ async fn rpc_refused_active_never_reenters_the_repair() {
         json!({"provider": "{modelProvider}"}),
         json!({"text": "{prompt}", "model": "{model}"}),
     );
-    primary.command.env = EnvPolicy::Sanitized {
-        inherit: vec![],
-        set: [
-            (
-                "AWP_CALL_LOG".to_owned(),
-                EnvValue::Literal(log.display().to_string()),
-            ),
-            (
-                "AWP_OPEN_STATE".to_owned(),
-                EnvValue::Literal(state.display().to_string()),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    };
+    attach_call_log(&mut primary, &log);
+    primary.command.args.push(state.display().to_string());
     let refusing = dir.path().join("rpc_refuse.py");
     std::fs::write(&refusing, RPC_ALT_OPEN_REFUSES_FALLBACK).unwrap();
     let mut alternate = rpc_spec(
@@ -12185,7 +11989,7 @@ def refused(request_id):
           "error": {"code": -32000, "message":
                     "resource_exhausted: quota exceeded for this model"}})
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 refusals = 0
 for line in sys.stdin:
     try:
@@ -12219,13 +12023,13 @@ for line in sys.stdin:
 /// serves everything.
 #[cfg(unix)]
 const RPC_ALT_OPEN_MODEL_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -12334,13 +12138,13 @@ async fn rpc_unsent_retry_candidate_survives_the_turn() {
 /// a lane whose turn surface can never serve any model.
 #[cfg(unix)]
 const RPC_PROVIDER_PROMPT_REFUSES_ALL: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -12436,13 +12240,13 @@ async fn rpc_unsent_fallbacks_wait_for_a_lane_that_can_carry() {
 /// refuses a `vnd` open, and serves every prompt.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_SERVE_ALL: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -12554,7 +12358,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -12673,13 +12477,13 @@ async fn rpc_open_refused_turn_default_never_resends() {
 /// on any other open — the transport dies mid-open before it can answer.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_VND_THEN_EXITS: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -12770,13 +12574,13 @@ async fn rpc_parked_candidate_carries_past_a_failed_open() {
 /// parked open whose refusal is the lane's answer, not the model's.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_VND_AND_UNSET: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -12879,7 +12683,7 @@ def refused(request_id):
           "error": {"code": -32000, "message":
                     "resource_exhausted: quota exceeded for this model"}})
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 refusals = 0
 for line in sys.stdin:
     try:
@@ -12915,13 +12719,13 @@ for line in sys.stdin:
 /// provider the chain just exhausted.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_VND_MODEL_PROMPT_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -13037,7 +12841,7 @@ def refused(request_id):
           "error": {"code": -32000, "message":
                     "resource_exhausted: quota exceeded for this model"}})
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 refusals = 0
 for line in sys.stdin:
     try:
@@ -13073,13 +12877,13 @@ for line in sys.stdin:
 /// held unsent.
 #[cfg(unix)]
 const RPC_ALT_OPEN_REFUSES_THREE_MODEL_PROMPT_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -13189,13 +12993,13 @@ async fn rpc_held_candidates_enter_the_alternate_setup_walk() {
 /// claim after the queued fallbacks are spent.
 #[cfg(unix)]
 const RPC_ALT_OPEN_REFUSES_THREE_TWO_MODEL_PROMPT_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -13307,13 +13111,13 @@ async fn rpc_pending_candidate_enters_the_setup_walk_before_exhaustion() {
 /// third prompt is logged so a requeueing driver cannot loop forever.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_ACCEPTS_PROMPT_REFUSES_THREE: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -13331,7 +13135,7 @@ for line in sys.stdin:
         log.write("alt/prompt|{}\n".format(params.get("provider") or "unset"))
         log.flush()
         log.close()
-        seen = sum(1 for logged in open(os.environ["AWP_CALL_LOG"])
+        seen = sum(1 for logged in open(sys.argv[1])
                    if logged.startswith("alt/prompt|"))
         if seen >= 3:
             sys.exit(0)
@@ -13427,7 +13231,7 @@ def refused(request_id):
           "error": {"code": -32000, "message":
                     "resource_exhausted: quota exceeded for this model"}})
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 refusals = 0
 for line in sys.stdin:
     try:
@@ -13463,13 +13267,13 @@ for line in sys.stdin:
 /// same-lane retry must not reopen with a model-free request.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_FIRST_PROMPT_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -13589,7 +13393,7 @@ def refused(request_id):
           "error": {"code": -32000, "message":
                     "resource_exhausted: quota exceeded for this model"}})
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 refusals = 0
 for line in sys.stdin:
     try:
@@ -13632,7 +13436,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -13775,13 +13579,13 @@ async fn rpc_direct_prompt_never_spends_the_pending_claim() {
 /// provider the wire carried.
 #[cfg(unix)]
 const RPC_PROVIDER_ONLY_OPEN_REFUSES_FIRST_PROMPT_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -13902,7 +13706,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 prompts = 0
 for line in sys.stdin:
     try:
@@ -13944,13 +13748,13 @@ for line in sys.stdin:
 /// model the wire carried.
 #[cfg(unix)]
 const RPC_MODEL_OPEN_REFUSES_GOOD_PROMPT_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -14067,13 +13871,13 @@ async fn rpc_initial_setup_walk_holds_the_undeliverable_fallback() {
 /// parked claim's lane walk exhausted.
 #[cfg(unix)]
 const RPC_ALT_OPEN_REFUSES_PRIME_KILLS_SECOND_PROMPT_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -14212,13 +14016,13 @@ async fn rpc_direct_retry_preserves_the_queued_claim() {
 /// behind for the next lane's walk.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_FIRST_DIES_ON_GOOD: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -14257,13 +14061,13 @@ for line in sys.stdin:
 /// accepts every open and echoes whichever provider the wire carried.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_ACCEPTS_ALL_PROMPT_ECHOES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -14365,13 +14169,13 @@ async fn rpc_alternate_lane_rescans_held_candidates() {
 /// fallback at setup but not on the prompt.
 #[cfg(unix)]
 const RPC_SETUP_MODEL_PROMPT_PROVIDER: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -14460,13 +14264,13 @@ async fn rpc_setup_binds_the_fallback_the_prompt_cannot_carry() {
 /// express still behind it.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_SECOND_PROMPT_REFUSES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -14502,13 +14306,13 @@ for line in sys.stdin:
 /// unqualified candidate on either surface.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_REFUSES_FIRST_PROMPT_PROVIDER_ECHOES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -14544,13 +14348,13 @@ for line in sys.stdin:
 /// express the candidate the earlier lanes could not.
 #[cfg(unix)]
 const RPC_MODEL_OPEN_ACCEPTS_ALL_PROMPT_ECHOES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -14892,7 +14696,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 prompts = 0
 for line in sys.stdin:
     try:
@@ -14931,13 +14735,13 @@ for line in sys.stdin:
 /// setup-only lane the queued claim can bind on but never ride.
 #[cfg(unix)]
 const RPC_SETUP_ONLY_OPEN_REFUSES_PRIME_PROMPT_SERVES_BOUND: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -15070,13 +14874,13 @@ async fn rpc_setup_only_lane_delivers_the_queued_claim() {
 /// stored id.
 #[cfg(unix)]
 const RPC_MODEL_ID_OPEN_ACCEPTS_PROMPT_SERVES_STORED: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -15164,7 +14968,7 @@ def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 for line in sys.stdin:
     try:
         request = json.loads(line)
@@ -15191,13 +14995,13 @@ for line in sys.stdin:
 /// alternate whose refused head pick must not be re-picked.
 #[cfg(unix)]
 const RPC_OPEN_REFUSES_SECOND_PROMPT_SERVES_BOUND: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -15301,13 +15105,13 @@ async fn rpc_alternate_lane_spends_the_refused_head_pick() {
 /// every other bound model's prompt.
 #[cfg(unix)]
 const RPC_SETUP_ONLY_OPEN_DIES_ON_WHY: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -15427,13 +15231,13 @@ async fn rpc_repair_reopen_transport_loss_returns_the_real_error() {
 /// the alternate a transport failover replays onto.
 #[cfg(unix)]
 const RPC_MODEL_OPEN_PROMPT_LOGS_AND_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_model = None
 for line in sys.stdin:
     try:
@@ -15532,9 +15336,9 @@ async fn rpc_transport_failover_keeps_the_callers_model() {
 /// handshake, before the model-carrying `session/open` is ever attempted.
 #[cfg(unix)]
 const RPC_DIES_ON_FIRST_REQUEST: &str = r#"
-import json, os, sys
+import json, sys
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 request = json.loads(sys.stdin.readline())
 log.write("b/{}\n".format(request.get("method")))
 log.flush()
@@ -15546,13 +15350,13 @@ sys.exit(0)
 /// everything and serves the bound provider.
 #[cfg(unix)]
 const RPC_PROVIDER_OPEN_PROMPT_LOGS_AND_SERVES: &str = r#"
-import json, os, sys
+import json, sys
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
-log = open(os.environ["AWP_CALL_LOG"], "a")
+log = open(sys.argv[1], "a")
 session_provider = None
 for line in sys.stdin:
     try:

@@ -10,6 +10,23 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
+fn fixture_rejects_incomplete_or_unknown_options() {
+    for args in [
+        vec!["--models"],
+        vec!["--quota", "--quota-after-output"],
+        vec!["--unknown"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_awp"))
+            .arg("fixture-agent")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn run_exits_with_turn_output() {
     let dir = std::env::temp_dir().join(format!("awp-cli-{}", std::process::id()));

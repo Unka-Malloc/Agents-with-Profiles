@@ -35,5 +35,9 @@ let outcome = session.prompt("task".to_owned()).await?;
 
 - The registry operates on the document the host hands it — no fixed home,
   no ambient filesystem reads.
+- Declare ordered `secrets.<reference>` recipes explicitly. Only an `env`
+  recipe reads a named host variable. File recipes with `{home}` require a
+  nonblank `HOME` or `USERPROFILE`; unresolved recipes never imply a
+  same-name host lookup.
 - Instruction composition belongs to this layer: compose
   `instructions + "\n\n" + text` when due, never pre-bake it into the spec.

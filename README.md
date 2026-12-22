@@ -62,7 +62,11 @@ awp run       --config awp.json --binding review --prompt "Check the diff."
 awp materialize --config awp.json --profile reviewer --dialect codex
                                                   # CAwP adaptation plan as JSON
 awp fixture-agent                                     # deterministic ACP echo agent
+awp fixture-agent --models prime,backup --quota prime # simulate model fallback
 ```
+
+`fixture-agent` accepts comma-separated `--models` and `--quota` lists.
+Add `--quota-after-output` to stream a partial reply before quota refusal.
 
 For a foreign-language host the flow is: `awp resolve` → feed `spec` to
 `a4aa serve` `session/open` → route selectors to their supported phase and,

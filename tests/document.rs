@@ -378,11 +378,11 @@ fn secret_recipe_resolution_formats() {
     );
 
     let env_secret = test_secret("env-secret");
-    std::env::set_var("AWP_TEST_ENV_VAR", &env_secret);
+    let source = test_env_name("source");
 
     let recipes = vec![
         awp::SecretRecipe::Env {
-            env: "AWP_NON_EXISTENT_VAR".into(),
+            env: test_env_name("missing"),
         },
         awp::SecretRecipe::Toml {
             toml: awp::FileSecret {
@@ -391,8 +391,10 @@ fn secret_recipe_resolution_formats() {
             },
         },
     ];
+    let resolver =
+        awp::RegistrySecretResolver::new([("ordered".to_owned(), recipes)].into_iter().collect());
     assert_eq!(
-        awp::resolve_secret(&recipes).as_deref(),
+        resolver.resolve_with("ordered", |_| None).as_deref(),
         Some(toml_secret.as_str())
     );
 
@@ -413,11 +415,96 @@ fn secret_recipe_resolution_formats() {
     assert_eq!(yaml_recipe.resolve().as_deref(), Some(yaml_secret.as_str()));
 
     let env_recipe = awp::SecretRecipe::Env {
-        env: "AWP_TEST_ENV_VAR".into(),
+        env: source.clone(),
     };
-    assert_eq!(env_recipe.resolve().as_deref(), Some(env_secret.as_str()));
+    assert_eq!(
+        env_recipe
+            .try_resolve_with(|key| (key == source).then(|| env_secret.clone()))
+            .unwrap()
+            .as_deref(),
+        Some(env_secret.as_str())
+    );
 
     let _ = std::fs::remove_dir_all(temp_dir);
+}
+
+#[test]
+fn secret_references_do_not_grant_host_access() {
+    use awp::{RegistrySecretResolver, SecretRecipe};
+    let source = test_env_name("source");
+    let reference = test_env_name("target");
+    let resolver = RegistrySecretResolver::new(
+        [
+            (
+                reference.clone(),
+                vec![SecretRecipe::Env {
+                    env: source.clone(),
+                }],
+            ),
+            ("empty".into(), vec![]),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    for name in ["empty", "missing"] {
+        assert_eq!(
+            resolver.resolve_with(name, |_| panic!("undeclared lookup")),
+            None
+        );
+    }
+    for candidate in [None, Some("  ".to_string()), Some(test_secret("explicit"))] {
+        let result = resolver.resolve_with(&reference, |key| {
+            assert_eq!(key, source);
+            candidate.clone()
+        });
+        assert_eq!(result, candidate.filter(|text| !text.trim().is_empty()));
+    }
+}
+
+#[test]
+fn missing_home_never_turns_a_template_into_an_absolute_path() {
+    let dir = secret_case("template");
+    let content = test_secret("file");
+    let file = write_fixture(
+        &dir,
+        "config.json",
+        FixtureFormat::Json,
+        &["token"],
+        &content,
+    );
+    let recipe = file_recipe(
+        FixtureFormat::Json,
+        std::path::Path::new("{home}/config.json"),
+        "token",
+    );
+    for absent in [None, Some(""), Some("  ")] {
+        let error = recipe
+            .try_resolve_with(|_| absent.map(str::to_owned))
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    let from_profile = recipe
+        .try_resolve_with(|key| match key {
+            "HOME" => Some(String::new()),
+            "USERPROFILE" => Some(dir.display().to_string()),
+            _ => panic!("unexpected lookup"),
+        })
+        .unwrap();
+    assert_eq!(from_profile.as_deref(), Some(content.as_str()));
+    let direct = file_recipe(FixtureFormat::Json, &file, "token");
+    assert_eq!(
+        direct
+            .try_resolve_with(|_| panic!("unexpected home lookup"))
+            .unwrap(),
+        Some(content.clone())
+    );
+    let resolver = awp::RegistrySecretResolver::new(
+        [("ordered".into(), vec![recipe, direct])]
+            .into_iter()
+            .collect(),
+    );
+    assert_eq!(resolver.resolve_with("ordered", |_| None), Some(content));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn secret_case(label: &str) -> std::path::PathBuf {

@@ -16,7 +16,7 @@
 //!   profile's `mechanisms` declarations into an `a4aa` adaptation plan:
 //!   the artifacts to write plus a per-item native/adapted/unsupported
 //!   report. Emits the plan as JSON; nothing is written to disk.
-//! - `awp fixture-agent` — a deterministic ACP echo agent for tests and
+//! - `awp fixture-agent [--models LIST] [--quota LIST] [--quota-after-output]` for tests and
 //!   registry smoke checks. Echoes each prompt back as message chunks;
 //!   `wait-for-cancel` streams until `session/cancel`.
 
@@ -41,7 +41,7 @@ async fn main() {
             eprintln!(
                 "usage: awp inspect|validate|resolve|run --config <path> [--overlay <path>]... \
                  [--profile <id> | --binding <name>]\n       awp materialize --config <path> \
-                 (--profile <id> | --binding <name>) --dialect <agent>\n       awp fixture-agent"
+                 (--profile <id> | --binding <name>) --dialect <agent>\n       awp fixture-agent [--models LIST] [--quota LIST] [--quota-after-output]"
             );
             2
         }
@@ -390,6 +390,40 @@ fn failure(message: &str) -> i32 {
 
 // ----------------------------- fixture agent -----------------------------
 
+#[derive(Default)]
+struct FixtureOptions {
+    models: Vec<String>,
+    quota: Vec<String>,
+    quota_after_output: bool,
+}
+
+fn fixture_options() -> Result<FixtureOptions, String> {
+    let mut options = FixtureOptions::default();
+    let mut args = std::env::args().skip(2);
+    while let Some(flag) = args.next() {
+        let list = match flag.as_str() {
+            "--models" => &mut options.models,
+            "--quota" => &mut options.quota,
+            "--quota-after-output" => {
+                options.quota_after_output = true;
+                continue;
+            }
+            _ => return Err(format!("unknown fixture argument: {flag}")),
+        };
+        let names = args
+            .next()
+            .filter(|names| !names.starts_with("--"))
+            .ok_or_else(|| format!("{flag} requires a comma-separated list"))?;
+        list.extend(
+            names
+                .split(',')
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    Ok(options)
+}
+
 /// Minimal deterministic ACP agent (protocol v1 over NDJSON stdio).
 ///
 /// - `initialize` → protocolVersion 1, loadSession true.
@@ -398,32 +432,21 @@ fn failure(message: &str) -> i32 {
 ///   text, then `{"stopReason":"end_turn"}`. Magic words:
 ///   `wait-for-cancel` streams chunks until `session/cancel`, answered with
 ///   `{"stopReason":"cancelled"}`.
-/// - `AWP_FIXTURE_MODELS=m1,m2` advertises a select `model` configOption
-///   and honors `session/set_config_option`; `AWP_FIXTURE_QUOTA=m1` makes
-///   prompts answered while `m1` is current fail with a provider
-///   rate-limit error — the model-fallback test surface.
-///   `AWP_FIXTURE_QUOTA_AFTER_OUTPUT=1` streams a chunk before that error
-///   so the refusal carries uncertain effect.
+/// - `--models m1,m2` advertises a model selector. `--quota m1` refuses
+///   that model. `--quota-after-output` streams a chunk before refusal,
+///   so the prompt may already have produced billed work.
 fn fixture_agent() -> i32 {
+    let FixtureOptions {
+        models,
+        quota,
+        quota_after_output,
+    } = match fixture_options() {
+        Ok(options) => options,
+        Err(error) => return usage_error(&error),
+    };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut deferred_prompt: Option<(Value, String)> = None;
-    let models: Vec<String> = std::env::var("AWP_FIXTURE_MODELS")
-        .unwrap_or_default()
-        .split(',')
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let quota: Vec<String> = std::env::var("AWP_FIXTURE_QUOTA")
-        .unwrap_or_default()
-        .split(',')
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-        .collect();
-    // Stream one chunk before the quota error so the refusal carries
-    // `uncertain_effect`: the prompt may already have produced billed work.
-    let quota_after_output =
-        std::env::var("AWP_FIXTURE_QUOTA_AFTER_OUTPUT").is_ok_and(|value| value == "1");
     let mut current_model = models.first().cloned().unwrap_or_default();
 
     let write = |value: Value| {

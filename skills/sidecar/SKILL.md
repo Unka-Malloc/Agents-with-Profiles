@@ -19,8 +19,11 @@ embedded path — the composition rules just execute host-side.
 ```sh
 awp resolve --config awp.json --profile reviewer    # spec JSON on stdout
 awp validate --config awp.json                      # pre-flight checks
+awp fixture-agent --models prime,backup --quota prime # ACP fixture for fallback tests
 awp run --config awp.json --profile reviewer --prompt "..."  # one-shot smoke
 ```
+
+Use `--quota-after-output` on `fixture-agent` to test refusal after a partial reply.
 
 Then drive `a4aa serve` per `docs/integration.md`:
 
